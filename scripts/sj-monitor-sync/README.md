@@ -21,7 +21,7 @@ Semua tab bisnis diperbarui mulai baris 2 melalui satu `spreadsheets.batchUpdate
 - Sebelum setiap refresh, kapasitas dihitung dari `rowCount × columnCount` seluruh tab workbook, termasuk tab yang tidak dikelola. Jika proyeksi melebihi 10 juta sel, refresh ditolak sebelum menulis. Tidak ada penghapusan/pengecilan grid otomatis.
 - Jika Sheets menolak batch, nilai lama dan ukuran grid tab tersebut tetap utuh. Atomisitas berlaku per tab, bukan seluruh run; tab yang sudah sukses sebelumnya tetap diperbarui.
 - Sisa ekspor lama ditentukan dari nilai/formula di kolom ekspor mulai baris 2. Rentang kosong setelah sisa tersebut tidak dibersihkan. Tab data memang khusus ekspor, bukan tempat catatan manual.
-- Nilai memakai tipe eksplisit (`numberValue`, `boolValue`, `stringValue`); string tidak dievaluasi sebagai formula atau dikonversi otomatis menjadi tanggal/angka. Prefix apostrof pelindung dari row builder dilepas saat menulis string bertipe eksplisit.
+- Nilai memakai tipe eksplisit (`numberValue`, `boolValue`, `stringValue`). Hanya kolom tanggal/waktu yang ditetapkan dalam schema dikonversi dari format Indonesia menjadi serial tanggal Sheets (epoch 1899-12-30, pecahan hari untuk waktu WIB). Nomor SJ/invoice dan teks tetap string, termasuk nol di depan, dan tidak dievaluasi sebagai formula. Nilai tanggal kosong tetap kosong; tanggal tidak valid tetap teks. Prefix apostrof pelindung dari row builder dilepas saat menulis string bertipe eksplisit. Format sel yang ada tidak diubah; kolom tanpa format tanggal dapat menampilkan serial angka. Lihat [review tipe tanggal](date-type-review.md) untuk batas validasi locale/format dan kapasitas.
 - `_sync_log` tetap append-only melalui jalur terpisah; perubahan refresh tidak mengubah perilaku log.
 
 ## Mode run

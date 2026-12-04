@@ -185,3 +185,85 @@ test('dry run does not access Sheets, and invalid rows never write', async () =>
   await assert.rejects(f.refresh('Surat Jalan', [Array(f.width).fill(NaN)]), /angka ekspor/)
   assert.equal(f.batches.length, 0)
 })
+
+test('SJ/sent/invoice dates and WIB sync timestamps are numeric, identifiers remain text', async () => {
+  const { buildSuratJalanRows, buildInvoiceRows, toWIBString } = require('../lib/row-builders')
+  const timestamp = toWIBString(new Date('2026-07-04T17:30:15Z'))
+  const expectedSync = 46208 + 1815 / 86400 // July 5, 00:30:15 WIB
+  const sj = fixture()
+  const inv = fixture({ name: 'Invoice' })
+  await sj.refresh('Surat Jalan', buildSuratJalanRows([{
+    tanggalSJ: '2026-01-31T18:00:00Z', // February 1 WIB
+    tglTerkirim: '2026-02-28T12:00:00Z', nomorSJ: '000123', namaSupir: '=1+1'
+  }], timestamp))
+  await inv.refresh('Invoice', buildInvoiceRows([{
+    tglInvoice: '2026-02-28', noInvoice: '000045', totalHarga: 25
+  }], timestamp))
+  const sjCells = sj.snapshot().cells
+  const invCells = inv.snapshot().cells
+  assert.deepEqual(sjCells.get('1,0'), { numberValue: 46054 })
+  assert.deepEqual(sjCells.get('1,1'), { numberValue: 46081 })
+  assert.deepEqual(invCells.get('1,1'), { numberValue: 46081 })
+  assert.ok(Math.abs(sjCells.get('1,15').numberValue - expectedSync) < 1e-9)
+  assert.ok(Math.abs(invCells.get('1,7').numberValue - expectedSync) < 1e-9)
+  assert.deepEqual(sjCells.get('1,2'), { stringValue: '000123' })
+  assert.deepEqual(invCells.get('1,0'), { stringValue: '000045' })
+  assert.deepEqual(sjCells.get('1,4'), { stringValue: '=1+1' })
+})
+
+test('calendar parsing is strict and limited to schema date columns', async () => {
+  const f = fixture()
+  const rows = exportRows(5, f.width)
+  for (const row of rows) row[2] = '01/02/2026' // identifier must not be parsed
+  const dates = ['29/02/2024', '29/02/2026', '31/04/2026', '01/13/2026', null]
+  const times = ['1/2/2026, 23.59.59', '01/02/2026, 24.00.00',
+    '01/02/2026, 00.60.00', '01/02/2026, 00.00.60', 'not a timestamp']
+  rows.forEach((row, i) => { row[0] = dates[i]; row[15] = times[i] })
+  rows[0][1] = ''
+  rows[1][1] = "'=DATE(2026,2,1)"
+  await f.refresh('Surat Jalan', rows)
+  const cells = f.snapshot().cells
+  assert.deepEqual(cells.get('1,0'), { numberValue: 45351 })
+  assert.equal(cells.has('1,1'), false)
+  assert.ok(Math.abs(cells.get('1,15').numberValue - (46054 + 86399 / 86400)) < 1e-9)
+  assert.deepEqual(cells.get('2,1'), { stringValue: '=DATE(2026,2,1)' })
+  for (const row of [2, 3, 4]) assert.deepEqual(cells.get(`${row},0`), { stringValue: dates[row - 1] })
+  for (const row of [2, 3, 4, 5]) assert.ok('stringValue' in cells.get(`${row},15`))
+  for (const row of [1, 2, 3, 4, 5]) assert.deepEqual(cells.get(`${row},2`), { stringValue: '01/02/2026' })
+  assert.equal(cells.has('5,0'), false)
+})
+
+test('local date-range filter and recap match known February serial fixtures', async () => {
+  // Local numeric date semantics only: this does NOT exercise Sheets' old
+  // USER_ENTERED parser, actual filter UI, or SUMIFS formula engine.
+  const { buildInvoiceRows } = require('../lib/row-builders')
+  const f = fixture({ name: 'Invoice' })
+  const dates = ['2026-01-31', '2026-02-01', '2026-02-28', '2026-03-01']
+  const rows = buildInvoiceRows(dates.map((tglInvoice, i) => ({
+    noInvoice: `000${i + 1}`, tglInvoice, totalHarga: (i + 1) * 10
+  })), '01/03/2026, 00.00.00')
+  await f.refresh('Invoice', rows)
+  const cells = f.snapshot().cells
+  const actual = rows.map((_, i) => ({
+    id: cells.get(`${i + 1},0`).stringValue, date: cells.get(`${i + 1},1`).numberValue,
+    amount: cells.get(`${i + 1},4`).numberValue
+  }))
+  assert.deepEqual(actual.map(row => row.date), [46082, 46081, 46054, 46053])
+  const february = actual.filter(row => row.date >= 46054 && row.date < 46082)
+  assert.deepEqual(february.map(row => row.id).sort(), ['0002', '0003'])
+  assert.equal(february.reduce((sum, row) => sum + row.amount, 0), 50)
+})
+
+test('date columns on the other refresh tabs also use numeric serials', async () => {
+  for (const [name, dateIndex, timeIndex] of [
+    ['Biaya Tambahan', 1, 6], ['Uang Muka', 0, 5], ['Transaksi', 0, 7], ['Tarif Rute', 2, 3]
+  ]) {
+    const f = fixture({ name })
+    const rows = exportRows(1, f.width)
+    rows[0][dateIndex] = '05/07/2026'
+    rows[0][timeIndex] = '5/7/2026, 00.00.00'
+    await f.refresh(name, rows)
+    assert.deepEqual(f.snapshot().cells.get(`1,${dateIndex}`), { numberValue: 46208 })
+    assert.deepEqual(f.snapshot().cells.get(`1,${timeIndex}`), { numberValue: 46208 })
+  }
+})

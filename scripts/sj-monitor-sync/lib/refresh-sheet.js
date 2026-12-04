@@ -3,6 +3,34 @@
 const { SHEETS } = require('./row-builders')
 const MAX_WORKBOOK_CELLS = 10_000_000
 
+// Only these schema columns are dates. Never infer dates/numbers in identifiers
+// or free text. Row builders already render calendar/time components in WIB.
+const DATE_COLUMNS = {
+  'Surat Jalan': { 0: 'date', 1: 'date', 15: 'datetime' },
+  Invoice: { 1: 'date', 7: 'datetime' },
+  'Biaya Tambahan': { 1: 'date', 6: 'datetime' },
+  'Uang Muka': { 0: 'date', 5: 'datetime' },
+  Transaksi: { 0: 'date', 7: 'datetime' },
+  'Tarif Rute': { 2: 'date', 3: 'datetime' }
+}
+
+function dateSerial(value, type) {
+  if (typeof value !== 'string') return null
+  const pattern = type === 'datetime'
+    ? /^(\d{1,2})\/(\d{1,2})\/(\d{4}),\s*(\d{2})\.(\d{2})\.(\d{2})$/
+    : /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/
+  const match = value.match(pattern)
+  if (!match) return null
+  const [day, month, year, hour = 0, minute = 0, second = 0] = match.slice(1).map(Number)
+  if (year < 1900 || hour > 23 || minute > 59 || second > 59) return null
+  const ms = Date.UTC(year, month - 1, day, hour, minute, second)
+  const date = new Date(ms)
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null
+  // Sheets stores dates as days since 1899-12-30, with time as a day fraction.
+  // UTC here is just calendar arithmetic, not another conversion from WIB.
+  return (ms - Date.UTC(1899, 11, 30)) / 86_400_000
+}
+
 function columnName(count) {
   let name = ''
   for (; count > 0; count = Math.floor((count - 1) / 26)) {
@@ -11,8 +39,12 @@ function columnName(count) {
   return name
 }
 
-function cellData(value) {
+function cellData(value, dateType) {
   if (value === null || value === undefined || value === '') return {}
+  if (dateType) {
+    const serial = dateSerial(value, dateType)
+    if (serial !== null) return { userEnteredValue: { numberValue: serial } }
+  }
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) throw new Error('Nilai angka ekspor tidak valid')
     return { userEnteredValue: { numberValue: value } }
@@ -82,7 +114,7 @@ function createRefreshSheet({ sheets, spreadsheetId, dryRun = false }) {
       requests.push({ updateCells: {
         range: { sheetId: target.sheetId, startRowIndex: 1, endRowIndex: rows.length + 1,
           startColumnIndex: 0, endColumnIndex: width },
-        rows: rows.map(row => ({ values: row.map(cellData) })),
+        rows: rows.map(row => ({ values: row.map((value, column) => cellData(value, DATE_COLUMNS[name]?.[column])) })),
         fields: 'userEnteredValue'
       } })
     }
