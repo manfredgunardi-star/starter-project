@@ -1,0 +1,103 @@
+'use strict'
+
+const { SHEETS } = require('./row-builders')
+const MAX_WORKBOOK_CELLS = 10_000_000
+
+function columnName(count) {
+  let name = ''
+  for (; count > 0; count = Math.floor((count - 1) / 26)) {
+    name = String.fromCharCode(65 + (count - 1) % 26) + name
+  }
+  return name
+}
+
+function cellData(value) {
+  if (value === null || value === undefined || value === '') return {}
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new Error('Nilai angka ekspor tidak valid')
+    return { userEnteredValue: { numberValue: value } }
+  }
+  if (typeof value === 'boolean') return { userEnteredValue: { boolValue: value } }
+  // Row builders escape USER_ENTERED strings. Typed stringValue never evaluates
+  // formulas, so remove only that escape prefix to preserve the displayed text.
+  return { userEnteredValue: { stringValue: String(value).replace(/^'(?=[=+\-@])/, '') } }
+}
+
+function createRefreshSheet({ sheets, spreadsheetId, dryRun = false }) {
+  return async function refreshSheet(name, rows) {
+    const definition = SHEETS.find(sheet => sheet.name === name && name !== '_sync_log')
+    if (!definition) throw new Error(`Tab ekspor tidak dikenal: ${name}`)
+    const width = definition.headers.length
+    if (rows.some(row => !Array.isArray(row) || row.length !== width)) {
+      throw new Error(`Lebar baris ekspor tidak sesuai header: ${name}`)
+    }
+    console.log(`📊 Refresh "${name}": ${rows.length} baris`)
+    if (dryRun) {
+      console.log(`  [DRY RUN] Akan mengganti data "${name}" secara atomik mulai baris 2`)
+      return
+    }
+
+    // Read fresh metadata for EVERY tab, including unmanaged sheets and growth
+    // from preceding refreshes. Capacity counts allocated cells, not used cells.
+    const metadata = await sheets.spreadsheets.get({
+      spreadsheetId,
+      fields: 'sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))'
+    })
+    const properties = (metadata.data.sheets || []).map(sheet => sheet.properties)
+    const target = properties.find(sheet => sheet.title === name)
+    if (!target?.gridProperties) throw new Error(`Grid tab tidak ditemukan: ${name}`)
+    let allocated = 0
+    for (const sheet of properties) {
+      const grid = sheet.gridProperties
+      if (!grid) continue // Non-grid sheets do not allocate cells.
+      if (!Number.isInteger(grid.rowCount) || !Number.isInteger(grid.columnCount)) {
+        throw new Error(`Kapasitas grid tidak diketahui: ${sheet.title}`)
+      }
+      allocated += grid.rowCount * grid.columnCount
+    }
+    const grid = target.gridProperties
+    const rowCount = Math.max(grid.rowCount, rows.length + 1)
+    const columnCount = Math.max(grid.columnCount, width)
+    const projected = allocated + rowCount * columnCount - grid.rowCount * grid.columnCount
+    if (projected > MAX_WORKBOOK_CELLS) {
+      throw new Error(`Kapasitas workbook tidak cukup untuk "${name}": ${projected} > ${MAX_WORKBOOK_CELLS} sel; data lama tidak diubah`)
+    }
+
+    // Only the export-owned columns, bounded by the current grid. FORMULA keeps
+    // formulas returning "" visible when determining the previous export tail.
+    const previous = grid.rowCount < 2 ? { data: {} } : await sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `'${name.replace(/'/g, "''")}'!A2:${columnName(Math.min(width, grid.columnCount))}${grid.rowCount}`,
+      valueRenderOption: 'FORMULA'
+    })
+    const oldRowCount = previous.data.values?.length || 0
+    const requests = []
+    if (rowCount !== grid.rowCount || columnCount !== grid.columnCount) {
+      requests.push({ updateSheetProperties: {
+        properties: { sheetId: target.sheetId, gridProperties: { rowCount, columnCount } },
+        fields: 'gridProperties.rowCount,gridProperties.columnCount'
+      } })
+    }
+    if (rows.length) {
+      requests.push({ updateCells: {
+        range: { sheetId: target.sheetId, startRowIndex: 1, endRowIndex: rows.length + 1,
+          startColumnIndex: 0, endColumnIndex: width },
+        rows: rows.map(row => ({ values: row.map(cellData) })),
+        fields: 'userEnteredValue'
+      } })
+    }
+    if (oldRowCount > rows.length) {
+      requests.push({ repeatCell: {
+        range: { sheetId: target.sheetId, startRowIndex: rows.length + 1, endRowIndex: oldRowCount + 1,
+          startColumnIndex: 0, endColumnIndex: width },
+        cell: {}, fields: 'userEnteredValue'
+      } })
+    }
+    if (!requests.length) return
+    // Sheets validates and applies the entire batch atomically. Never clear or
+    // grow in a separate call: a rejected write must leave the old data intact.
+    await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests } })
+  }
+}
+
+module.exports = { createRefreshSheet }

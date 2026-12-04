@@ -8,7 +8,7 @@ Spec desain: `docs/superpowers/specs/2026-07-05-sj-monitor-sheets-sync-design.md
 
 `Surat Jalan`, `Invoice`, `Biaya Tambahan`, `Uang Muka`, `Transaksi`, `Armada`, `Supir`, `Rute`, `Material`, `Tarif Rute`, dan `_sync_log` (append-only, tidak pernah di-clear).
 
-Semua tab bisnis ditulis ulang penuh setiap run (clear di bawah header → tulis ulang). **Jangan edit manual isi tab data** — akan tertimpa; taruh catatan/analisis di tab terpisah buatan sendiri.
+Semua tab bisnis diperbarui mulai baris 2 melalui satu `spreadsheets.batchUpdate` atomik per tab (overwrite nilai baru + kosongkan hanya sisa baris ekspor lama). Header, format, dan kolom di luar lebar ekspor tidak disentuh oleh refresh. **Jangan edit manual isi tab data** — akan tertimpa; taruh catatan/analisis di tab terpisah buatan sendiri.
 
 ## Perilaku penting
 
@@ -17,6 +17,12 @@ Semua tab bisnis ditulis ulang penuh setiap run (clear di bawah header → tulis
 - `tanggalSJ` fallback dari field legacy (`tglSJ`/`tgl_sj`/`tanggal`/`date`).
 - Semua string di-escape terhadap formula injection (prefix `'` untuk `=`, `+`, `-`, `@`).
 - Firestore hanya dibaca — aman untuk kuota Spark plan.
+- Refresh tidak memakai append/`INSERT_ROWS`. Grid hanya diperbesar bila data baru benar-benar membutuhkan ruang, dalam batch yang sama; sync berulang tidak menambah baris tanpa kebutuhan.
+- Sebelum setiap refresh, kapasitas dihitung dari `rowCount × columnCount` seluruh tab workbook, termasuk tab yang tidak dikelola. Jika proyeksi melebihi 10 juta sel, refresh ditolak sebelum menulis. Tidak ada penghapusan/pengecilan grid otomatis.
+- Jika Sheets menolak batch, nilai lama dan ukuran grid tab tersebut tetap utuh. Atomisitas berlaku per tab, bukan seluruh run; tab yang sudah sukses sebelumnya tetap diperbarui.
+- Sisa ekspor lama ditentukan dari nilai/formula di kolom ekspor mulai baris 2. Rentang kosong setelah sisa tersebut tidak dibersihkan. Tab data memang khusus ekspor, bukan tempat catatan manual.
+- Nilai memakai tipe eksplisit (`numberValue`, `boolValue`, `stringValue`); string tidak dievaluasi sebagai formula atau dikonversi otomatis menjadi tanggal/angka. Prefix apostrof pelindung dari row builder dilepas saat menulis string bertipe eksplisit.
+- `_sync_log` tetap append-only melalui jalur terpisah; perubahan refresh tidak mengubah perilaku log.
 
 ## Mode run
 
@@ -40,6 +46,8 @@ Auth memakai Application Default Credentials — di GitHub Actions di-set oleh `
 npm test
 node --check index.js
 ```
+
+Tes refresh memakai mock in-memory tanpa akses Google/Firestore: penolakan batch, kapasitas seluruh workbook, pengulangan 4.473 baris di grid 10.000 baris, pertumbuhan grid atomik, seluruh 10 tab, dataset kosong, dan perlindungan header/format. Jangan menjalankan `npm start` untuk validasi perbaikan di spreadsheet produksi.
 
 GitHub Actions (`.github/workflows/sj-monitor-sync.yml`) menjalankan `npm test` sebelum sync nyata. Jadwal: 00:00 WIB setiap hari; manual dispatch tersedia dengan opsi `dry_run`.
 

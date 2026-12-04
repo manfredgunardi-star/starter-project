@@ -5,7 +5,7 @@
  * Google Sheets. Pola sama dengan scripts/bul-monitor-sync.
  *
  * Business rules:
- *   1. Full refresh untuk semua tab bisnis (clear data lama di bawah header).
+ *   1. Full refresh atomik untuk semua tab bisnis, mulai baris 2.
  *   2. Ambil hanya data aktif (isActive !== false && !deletedAt).
  *   3. Invoice membaca koleksi utama `invoice` + legacy `invoices`, lalu
  *      di-merge per noInvoice (versi terbaru menang) — meniru App.jsx.
@@ -20,6 +20,7 @@
 
 const { Firestore } = require('@google-cloud/firestore')
 const { google } = require('googleapis')
+const { createRefreshSheet } = require('./lib/refresh-sheet')
 
 const {
   SHEETS,
@@ -66,6 +67,7 @@ const auth = new google.auth.GoogleAuth({
   scopes: ['https://www.googleapis.com/auth/spreadsheets']
 })
 const sheets = google.sheets({ version: 'v4', auth })
+const refreshSheet = createRefreshSheet({ sheets, spreadsheetId: SPREADSHEET_ID, dryRun: DRY_RUN })
 
 // ─── Firestore Queries ──────────────────────────────────────────────────────
 
@@ -157,18 +159,6 @@ async function ensureHeaders() {
   }
 }
 
-async function clearSheet(name) {
-  if (DRY_RUN) {
-    console.log(`  [DRY RUN] Akan hapus data di "${name}" (kecuali header)`)
-    return
-  }
-
-  await sheets.spreadsheets.values.clear({
-    spreadsheetId: SPREADSHEET_ID,
-    range: `${name}!A2:Z100000`
-  })
-}
-
 async function appendRows(name, rows) {
   if (rows.length === 0) return
 
@@ -184,12 +174,6 @@ async function appendRows(name, rows) {
     insertDataOption: 'INSERT_ROWS',
     requestBody: { values: rows }
   })
-}
-
-async function refreshSheet(name, rows) {
-  console.log(`📊 Refresh "${name}": ${rows.length} baris`)
-  await clearSheet(name)
-  await appendRows(name, rows)
 }
 
 // ─── Main ───────────────────────────────────────────────────────────────────
