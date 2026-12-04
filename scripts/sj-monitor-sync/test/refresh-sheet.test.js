@@ -8,10 +8,23 @@ const { SHEETS } = require('../lib/row-builders')
 // In-memory Sheets mock: all mutations are staged, then either the whole batch
 // commits or the API rejects it. No ADC, Firestore, or real spreadsheet access.
 function fixture({ name = 'Surat Jalan', rowCount = 10000, columnCount = 26,
-  oldRows = 5, otherCells = 0, reject = false } = {}) {
+  oldRows = 5, otherCells = 0, reject = false, generalFormats = false, customFormats = [] } = {}) {
   const width = SHEETS.find(sheet => sheet.name === name).headers.length
+  const dateColumns = {
+    'Surat Jalan': { 0: 'DATE', 1: 'DATE', 15: 'DATE_TIME' }, Invoice: { 1: 'DATE', 7: 'DATE_TIME' },
+    'Biaya Tambahan': { 1: 'DATE', 6: 'DATE_TIME' }, 'Uang Muka': { 0: 'DATE', 5: 'DATE_TIME' },
+    Transaksi: { 0: 'DATE', 7: 'DATE_TIME' }, 'Tarif Rute': { 2: 'DATE', 3: 'DATE_TIME' }
+  }[name] || {}
+  const numberFormats = new Map(customFormats)
+  if (!generalFormats) {
+    for (const [column, type] of Object.entries(dateColumns)) {
+      for (let row = 1; row < rowCount && Number(column) < columnCount; row++) {
+        if (!numberFormats.has(`${row},${column}`)) numberFormats.set(`${row},${column}`, { type, pattern: 'custom' })
+      }
+    }
+  }
   let state = {
-    rowCount, columnCount,
+    rowCount, columnCount, numberFormats,
     cells: new Map(Array.from({ length: (oldRows + 1) * width }, (_, i) =>
       [`${Math.floor(i / width)},${i % width}`, { stringValue: i < width ? 'HEADER' : 'OLD' }])),
     formats: { header: 'bold', data: 'currency', tail: 'borders' }
@@ -21,13 +34,29 @@ function fixture({ name = 'Surat Jalan', rowCount = 10000, columnCount = 26,
   state.cells.set(`9000,${width}`, { formulaValue: '=1+1' })
   const batches = []
   const reads = []
+  const formatReads = []
   const api = { spreadsheets: {
-    get: async () => ({ data: { sheets: [
+    get: async request => {
+      if (request.ranges) {
+        formatReads.push(request)
+        return { data: { sheets: [{ data: request.ranges.map(range => {
+          const [, letters, start, end] = range.match(/!([A-Z]+)(\d+):[A-Z]+(\d+)$/)
+          const column = [...letters].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1
+          assert.ok(Number(end) <= state.rowCount)
+          assert.ok(column < state.columnCount)
+          return { startRow: Number(start) - 1, startColumn: column,
+            rowData: Array.from({ length: Number(end) - Number(start) + 1 }, (_, i) => ({
+              values: [{ userEnteredFormat: { numberFormat: state.numberFormats.get(`${Number(start) - 1 + i},${column}`) } }]
+            })) }
+        }).reverse() }] } }
+      }
+      return { data: { sheets: [
       { properties: { sheetId: 7, title: name, gridProperties: {
         rowCount: state.rowCount, columnCount: state.columnCount } } },
       { properties: { sheetId: 8, title: 'Unmanaged', gridProperties: {
         rowCount: 1, columnCount: otherCells } } }
-    ] } }),
+      ] } }
+    },
     values: { get: async request => {
       reads.push(request)
       let last = 0
@@ -47,10 +76,20 @@ function fixture({ name = 'Surat Jalan', rowCount = 10000, columnCount = 26,
         }
         const update = operation.updateCells || operation.repeatCell
         assert.ok(update, 'no insert, append, delete, or other destructive request')
-        assert.equal(update.fields, 'userEnteredValue')
         const range = update.range
         assert.equal(range.sheetId, 7)
         assert.ok(range.startRowIndex >= 1, 'header must not be touched')
+        if (update.fields === 'userEnteredFormat.numberFormat') {
+          assert.ok(operation.repeatCell)
+          assert.equal(range.endColumnIndex, range.startColumnIndex + 1)
+          assert.ok(dateColumns[range.startColumnIndex], 'only date schema columns')
+          assert.ok(range.endRowIndex <= next.rowCount)
+          for (let row = range.startRowIndex; row < range.endRowIndex; row++) {
+            next.numberFormats.set(`${row},${range.startColumnIndex}`, update.cell.userEnteredFormat.numberFormat)
+          }
+          continue
+        }
+        assert.equal(update.fields, 'userEnteredValue')
         assert.equal(range.endColumnIndex, width)
         assert.ok(range.endRowIndex <= next.rowCount)
         for (let r = range.startRowIndex; r < range.endRowIndex; r++) {
@@ -70,7 +109,7 @@ function fixture({ name = 'Surat Jalan', rowCount = 10000, columnCount = 26,
   } }
   return {
     refresh: createRefreshSheet({ sheets: api, spreadsheetId: 'mock-only' }),
-    snapshot: () => structuredClone(state), batches, reads, width, api
+    snapshot: () => structuredClone(state), batches, reads, formatReads, width, api
   }
 }
 
@@ -121,7 +160,7 @@ test('growth includes header and expands only once, in the same batch as data', 
   const rows = exportRows(4, f.width)
   await f.refresh('Surat Jalan', rows)
   assert.equal(f.snapshot().rowCount, 5)
-  assert.equal(f.batches[0].requestBody.requests.length, 2)
+  assert.equal(f.batches[0].requestBody.requests.filter(r => r.repeatCell?.fields !== 'userEnteredFormat.numberFormat').length, 2)
   assert.ok(f.batches[0].requestBody.requests[0].updateSheetProperties)
   await f.refresh('Surat Jalan', rows)
   assert.equal(f.snapshot().rowCount, 5)
@@ -266,4 +305,116 @@ test('date columns on the other refresh tabs also use numeric serials', async ()
     assert.deepEqual(f.snapshot().cells.get(`1,${dateIndex}`), { numberValue: 46208 })
     assert.deepEqual(f.snapshot().cells.get(`1,${timeIndex}`), { numberValue: 46208 })
   }
+})
+
+function mockDisplay(snapshot, row, column) {
+  // Minimal renderer for the two default patterns, not Sheets' display engine.
+  const value = snapshot.cells.get(`${row},${column}`)
+  const format = snapshot.numberFormats.get(`${row},${column}`)
+  if (!value || !('numberValue' in value)) return value?.stringValue || ''
+  if (!format) return String(value.numberValue)
+  const date = new Date(Date.UTC(1899, 11, 30) + Math.round(value.numberValue * 86400) * 1000)
+  const pad = number => String(number).padStart(2, '0')
+  const day = `${pad(date.getUTCDate())}/${pad(date.getUTCMonth() + 1)}/${date.getUTCFullYear()}`
+  if (format.pattern === 'dd/mm/yyyy') return day
+  assert.equal(format.pattern, 'dd/mm/yyyy hh:mm:ss')
+  return `${day} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`
+}
+
+test('General cells get display formats without manual setup, keeping recap and repeat sync stable', async () => {
+  const { buildInvoiceRows } = require('../lib/row-builders')
+  const f = fixture({ name: 'Invoice', rowCount: 3, oldRows: 2, generalFormats: true })
+  const rows = buildInvoiceRows([
+    { noInvoice: '0001', tglInvoice: '2026-01-31', totalHarga: 10 },
+    { noInvoice: '0002', tglInvoice: '2026-02-01', totalHarga: 20 },
+    { noInvoice: '0003', tglInvoice: '2026-02-28', totalHarga: 30 },
+    { noInvoice: '0004', tglInvoice: '2026-03-01', totalHarga: 40 }
+  ], '05/07/2026, 00.30.15')
+  await f.refresh('Invoice', rows)
+  const first = f.snapshot()
+  assert.equal(first.rowCount, 5)
+  assert.equal(mockDisplay(first, 2, 1), '28/02/2026')
+  assert.equal(mockDisplay(first, 4, 1), '31/01/2026') // newly grown row
+  assert.equal(mockDisplay(first, 4, 7), '05/07/2026 00:30:15')
+  const feb = rows.map((_, i) => i + 1).filter(r => {
+    const serial = first.cells.get(`${r},1`).numberValue
+    return serial >= 46054 && serial < 46082
+  })
+  assert.deepEqual(feb.map(r => first.cells.get(`${r},0`).stringValue).sort(), ['0002', '0003'])
+  assert.equal(feb.reduce((sum, r) => sum + first.cells.get(`${r},4`).numberValue, 0), 50)
+  assert.equal(f.batches.length, 1, 'values, formats and growth share a single batch')
+  await f.refresh('Invoice', rows)
+  assert.deepEqual(f.snapshot(), first)
+  assert.equal(f.batches[1].requestBody.requests.length, 1, 'no redundant formatting or growth')
+})
+
+test('mixed custom formats survive per cell; only incompatible date formats change, including new rows', async () => {
+  const customDate = { type: 'DATE', pattern: 'd mmm yyyy' }
+  const customTime = { type: 'DATE_TIME', pattern: 'yyyy-mm-dd hh:mm' }
+  const other = { type: 'NUMBER', pattern: '000000' }
+  const f = fixture({ rowCount: 4, oldRows: 3, generalFormats: true, customFormats: [
+    ['0,0', other], ['1,0', customDate], ['2,0', customTime],
+    ['1,1', other], ['1,15', customDate], ['2,15', customTime],
+    ['1,2', other], ['3,0', customDate]
+  ] })
+  const rows = exportRows(4, f.width)
+  await f.refresh('Surat Jalan', rows)
+  const formats = f.snapshot().numberFormats
+  for (const [key, format] of [
+    ['0,0', other], ['1,0', customDate], ['2,0', customTime],
+    ['2,15', customTime], ['1,2', other], ['3,0', customDate]
+  ]) assert.deepEqual(formats.get(key), format)
+  assert.deepEqual(formats.get('1,1'), { type: 'DATE', pattern: 'dd/mm/yyyy' })
+  assert.deepEqual(formats.get('1,15'), { type: 'DATE_TIME', pattern: 'dd/mm/yyyy hh:mm:ss' })
+  assert.deepEqual(formats.get('4,0'), { type: 'DATE', pattern: 'dd/mm/yyyy' })
+  assert.deepEqual(formats.get('4,15'), { type: 'DATE_TIME', pattern: 'dd/mm/yyyy hh:mm:ss' })
+  assert.equal(formats.has('5,0'), false, 'no formatting after new export tail')
+  assert.deepEqual(f.snapshot().formats, { header: 'bold', data: 'currency', tail: 'borders' })
+  assert.equal(f.formatReads.length, 1)
+  assert.deepEqual(f.formatReads[0].ranges, ["'Surat Jalan'!A2:A4", "'Surat Jalan'!B2:B4", "'Surat Jalan'!P2:P4"])
+})
+
+test('existing effective date formats are preserved even without explicit cell overrides', async () => {
+  const f = fixture({ generalFormats: true })
+  const metadataGet = f.api.spreadsheets.get
+  f.api.spreadsheets.get = async request => request.ranges ? { data: { sheets: [{ data: [
+    { startRow: 1, startColumn: 0, rowData: [{ values: [{ effectiveFormat: { numberFormat: { type: 'DATE', pattern: 'custom' } } }] }] },
+    { startRow: 1, startColumn: 1, rowData: [{ values: [{ effectiveFormat: { numberFormat: { type: 'DATE_TIME', pattern: 'custom' } } }] }] },
+    { startRow: 1, startColumn: 15, rowData: [{ values: [{ effectiveFormat: { numberFormat: { type: 'DATE_TIME', pattern: 'custom' } } }] }] }
+  ] }] } } : metadataGet(request)
+  await f.refresh('Surat Jalan', exportRows(1, f.width))
+  assert.ok(f.batches[0].requestBody.requests.every(r => r.repeatCell?.fields !== 'userEnteredFormat.numberFormat'))
+})
+
+test('format changes on empty General cells cover SJ P and Invoice/Transaksi H; tail stays unchanged', async () => {
+  for (const [name, column] of [['Surat Jalan', 15], ['Invoice', 7], ['Transaksi', 7]]) {
+    const f = fixture({ name, generalFormats: true, customFormats: [['3,0', { type: 'NUMBER', pattern: '#,##0' }]] })
+    const rows = exportRows(2, f.width)
+    rows[0][column] = '5/7/2026, 00.30.15'
+    rows[1][column] = ''
+    await f.refresh(name, rows)
+    const state = f.snapshot()
+    assert.equal(mockDisplay(state, 1, column), '05/07/2026 00:30:15')
+    assert.equal(mockDisplay(state, 2, column), '')
+    assert.deepEqual(state.numberFormats.get(`2,${column}`), { type: 'DATE_TIME', pattern: 'dd/mm/yyyy hh:mm:ss' })
+    assert.deepEqual(state.numberFormats.get('3,0'), { type: 'NUMBER', pattern: '#,##0' })
+  }
+})
+
+test('rejected format batch and failed format reads both preserve all old data and formats', async () => {
+  const f = fixture({ rowCount: 3, oldRows: 2, generalFormats: true, reject: true })
+  const before = f.snapshot()
+  await assert.rejects(f.refresh('Surat Jalan', exportRows(4, f.width)), /Sheets rejected/)
+  assert.deepEqual(f.snapshot(), before)
+  assert.ok(f.batches[0].requestBody.requests.some(r => r.repeatCell?.fields === 'userEnteredFormat.numberFormat'))
+  const g = fixture({ generalFormats: true })
+  const initial = g.snapshot()
+  const metadataGet = g.api.spreadsheets.get
+  g.api.spreadsheets.get = request => {
+    if (request.ranges) throw new Error('Format read denied')
+    return metadataGet(request)
+  }
+  await assert.rejects(g.refresh('Surat Jalan', exportRows(1, g.width)), /Format read denied/)
+  assert.deepEqual(g.snapshot(), initial)
+  assert.equal(g.batches.length, 0)
 })

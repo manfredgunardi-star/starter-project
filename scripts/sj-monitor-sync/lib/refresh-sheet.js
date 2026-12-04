@@ -55,6 +55,59 @@ function cellData(value, dateType) {
   return { userEnteredValue: { stringValue: String(value).replace(/^'(?=[=+\-@])/, '') } }
 }
 
+async function dateFormatRequests({ sheets, spreadsheetId, name, target, rowCount }) {
+  const columns = Object.entries(DATE_COLUMNS[name] || {})
+  if (!rowCount || !columns.length) return []
+  const grid = target.gridProperties
+  const title = `'${name.replace(/'/g, "''")}'`
+  const ranges = columns.filter(([column]) => Number(column) < grid.columnCount && grid.rowCount > 1)
+    .map(([column]) => {
+      const letter = columnName(Number(column) + 1)
+      return `${title}!${letter}2:${letter}${Math.min(rowCount + 1, grid.rowCount)}`
+    })
+  const formats = new Map()
+  if (ranges.length) {
+    const response = await sheets.spreadsheets.get({
+      spreadsheetId, ranges,
+      fields: 'sheets(data(startRow,startColumn,rowData(values(userEnteredFormat(numberFormat),effectiveFormat(numberFormat)))))'
+    })
+    for (const sheet of response.data.sheets || []) {
+      for (const block of sheet.data || []) {
+        (block.rowData || []).forEach((row, r) => {
+          (row.values || []).forEach((cell, c) => {
+            const format = cell.userEnteredFormat?.numberFormat || cell.effectiveFormat?.numberFormat
+            formats.set(`${(block.startRow || 0) + r},${(block.startColumn || 0) + c}`, format?.type)
+          })
+        })
+      }
+    }
+  }
+  const requests = []
+  for (const [column, dateType] of columns) {
+    const type = dateType === 'datetime' ? 'DATE_TIME' : 'DATE'
+    const pattern = dateType === 'datetime' ? 'dd/mm/yyyy hh:mm:ss' : 'dd/mm/yyyy'
+    let start = null
+    // Group only consecutive cells needing a format; never overwrite a custom
+    // compatible format between them. New grid rows have no existing format.
+    for (let row = 1; row <= rowCount + 1; row++) {
+      const existing = formats.get(`${row},${column}`)
+      const compatible = existing === type || (type === 'DATE' && existing === 'DATE_TIME')
+      const needsFormat = row <= rowCount && !compatible
+      if (needsFormat && start === null) start = row
+      if (!needsFormat && start !== null) {
+        requests.push({ repeatCell: {
+          range: { sheetId: target.sheetId, startRowIndex: start, endRowIndex: row,
+            startColumnIndex: Number(column), endColumnIndex: Number(column) + 1 },
+          cell: { userEnteredFormat: { numberFormat: { type, pattern } } },
+          fields: 'userEnteredFormat.numberFormat'
+        } })
+        start = null
+      }
+    }
+  }
+  return requests
+}
+
 function createRefreshSheet({ sheets, spreadsheetId, dryRun = false }) {
   return async function refreshSheet(name, rows) {
     const definition = SHEETS.find(sheet => sheet.name === name && name !== '_sync_log')
@@ -125,6 +178,7 @@ function createRefreshSheet({ sheets, spreadsheetId, dryRun = false }) {
         cell: {}, fields: 'userEnteredValue'
       } })
     }
+    requests.push(...await dateFormatRequests({ sheets, spreadsheetId, name, target, rowCount: rows.length }))
     if (!requests.length) return
     // Sheets validates and applies the entire batch atomically. Never clear or
     // grow in a separate call: a rejected write must leave the old data intact.
