@@ -41,7 +41,7 @@ Semua tab bisnis: full refresh (clear `A2:Z100000` → tulis ulang). Filter `isA
 
 | Tab | Koleksi | Kolom |
 |---|---|---|
-| Surat Jalan | `surat_jalan` | Tanggal SJ, Tanggal Terkirim, Nomor SJ, PT, Supir, Nomor Polisi, Rute, Material, Qty Isi, Qty Bongkar, Qty Loss, Satuan, Uang Jalan (Rp), Status, Status Invoice, Waktu Sync (WIB) |
+| Surat Jalan | `surat_jalan` | Tanggal SJ, Tanggal Terkirim, Nomor SJ, PT, Supir, Nomor Polisi, Rute, Material, Qty Isi, Qty Bongkar, Qty Loss, Satuan, Uang Jalan (Rp), Status, Status Invoice, Nomor SI, Waktu Sync (WIB) |
 | Invoice | `invoice` + legacy `invoices` | No. Invoice, Tanggal Invoice, Jumlah SJ, Total Qty, Total Harga (Rp), Total UM (Rp), Total Setelah UM (Rp), Waktu Sync (WIB) |
 | Biaya Tambahan | `biaya` | Nomor SJ, Tanggal SJ, PT, Jenis Biaya, Nominal (Rp), Keterangan, Waktu Sync (WIB) |
 | Uang Muka | `uang_muka` | Tanggal, Nomor SJ, Jumlah (Rp), Keterangan, Dibuat Oleh, Waktu Sync (WIB) |
@@ -56,7 +56,7 @@ Semua tab bisnis: full refresh (clear `A2:Z100000` → tulis ulang). Filter `isA
 Aturan normalisasi (meniru perilaku aplikasi agar angka spreadsheet = angka di layar):
 
 - **Tanggal SJ**: fallback `tanggalSJ || tglSJ || tgl_sj || tanggal || date` (App.jsx:1675).
-- **Invoice merge**: gabung `invoice` + `invoices` per `noInvoice` (trim), versi dengan `updatedAt`/`createdAt` terbaru menang (App.jsx:1726-1744). Fallback `tglInvoice || tanggalInvoice || tgl_invoice`.
+- **Invoice merge**: gabung `invoice` + `invoices` per id dokumen (bukan `noInvoice`, yang bisa kembar), versi dengan `updatedAt`/`createdAt` terbaru menang, lalu filter aktif (`apps/sj-monitor/src/utils/invoiceDedupe.js`). Fallback `tglInvoice || tanggalInvoice || tgl_invoice`.
 - **Biaya → Nomor SJ**: join via `suratJalanId` ke map SJ; fallback tampilkan `suratJalanId` mentah jika SJ tidak ditemukan.
 - **Sort**: tab transaksional descending by tanggal; master data ascending by nama (locale `id-ID`).
 

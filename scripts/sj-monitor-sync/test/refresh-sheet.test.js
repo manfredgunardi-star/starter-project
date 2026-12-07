@@ -11,7 +11,7 @@ function fixture({ name = 'Surat Jalan', rowCount = 10000, columnCount = 26,
   oldRows = 5, otherCells = 0, reject = false, generalFormats = false, customFormats = [] } = {}) {
   const width = SHEETS.find(sheet => sheet.name === name).headers.length
   const dateColumns = {
-    'Surat Jalan': { 0: 'DATE', 1: 'DATE', 15: 'DATE_TIME' }, Invoice: { 1: 'DATE', 7: 'DATE_TIME' },
+    'Surat Jalan': { 0: 'DATE', 1: 'DATE', 16: 'DATE_TIME' }, Invoice: { 1: 'DATE', 7: 'DATE_TIME' },
     'Biaya Tambahan': { 1: 'DATE', 6: 'DATE_TIME' }, 'Uang Muka': { 0: 'DATE', 5: 'DATE_TIME' },
     Transaksi: { 0: 'DATE', 7: 'DATE_TIME' }, 'Tarif Rute': { 2: 'DATE', 3: 'DATE_TIME' }
   }[name] || {}
@@ -133,7 +133,7 @@ test('4473 rows on restored 10000-row tab overwrite in place on repeated syncs',
   assert.equal(f.batches.length, 2)
   assert.equal(f.batches[0].requestBody.requests.length, 2) // overwrite + old tail
   assert.equal(f.batches[1].requestBody.requests.length, 1) // overwrite only
-  assert.equal(f.reads[0].range, "'Surat Jalan'!A2:P10000")
+  assert.equal(f.reads[0].range, "'Surat Jalan'!A2:Q10000")
   assert.equal(f.reads[0].valueRenderOption, 'FORMULA')
 })
 
@@ -156,7 +156,7 @@ test('workbook preflight includes unmanaged tabs and blocks growth without writi
 })
 
 test('growth includes header and expands only once, in the same batch as data', async () => {
-  const f = fixture({ rowCount: 3, oldRows: 2, columnCount: 16 })
+  const f = fixture({ rowCount: 3, oldRows: 2, columnCount: 17 })
   const rows = exportRows(4, f.width)
   await f.refresh('Surat Jalan', rows)
   assert.equal(f.snapshot().rowCount, 5)
@@ -196,14 +196,14 @@ test('all ten refresh tabs clear only the old export tail, including empty datas
 test('typed values preserve numbers/booleans/text and never evaluate formula-like strings', async () => {
   const f = fixture()
   const row = [0, false, "'=SUM(A1:A2)", "'+62", "'-text", "'@name", null, '',
-    '01/02/2026', '00123', "O'Brien", 2.5, -10, true, 'normal', '=not-a-formula']
+    '01/02/2026', '00123', "O'Brien", 2.5, -10, true, 'normal', 'TMP-SI1412/2026', '=not-a-formula']
   await f.refresh('Surat Jalan', [row])
   const cells = f.snapshot().cells
   assert.deepEqual(cells.get('1,0'), { numberValue: 0 })
   assert.deepEqual(cells.get('1,1'), { boolValue: false })
   assert.deepEqual(cells.get('1,2'), { stringValue: '=SUM(A1:A2)' })
   assert.deepEqual(cells.get('1,9'), { stringValue: '00123' })
-  assert.deepEqual(cells.get('1,15'), { stringValue: '=not-a-formula' })
+  assert.deepEqual(cells.get('1,16'), { stringValue: '=not-a-formula' })
   assert.equal(cells.has('1,6'), false)
   assert.equal(cells.has('1,7'), false)
 })
@@ -234,7 +234,7 @@ test('SJ/sent/invoice dates and WIB sync timestamps are numeric, identifiers rem
   await sj.refresh('Surat Jalan', buildSuratJalanRows([{
     tanggalSJ: '2026-01-31T18:00:00Z', // February 1 WIB
     tglTerkirim: '2026-02-28T12:00:00Z', nomorSJ: '000123', namaSupir: '=1+1'
-  }], timestamp))
+  }], new Map(), timestamp))
   await inv.refresh('Invoice', buildInvoiceRows([{
     tglInvoice: '2026-02-28', noInvoice: '000045', totalHarga: 25
   }], timestamp))
@@ -243,7 +243,7 @@ test('SJ/sent/invoice dates and WIB sync timestamps are numeric, identifiers rem
   assert.deepEqual(sjCells.get('1,0'), { numberValue: 46054 })
   assert.deepEqual(sjCells.get('1,1'), { numberValue: 46081 })
   assert.deepEqual(invCells.get('1,1'), { numberValue: 46081 })
-  assert.ok(Math.abs(sjCells.get('1,15').numberValue - expectedSync) < 1e-9)
+  assert.ok(Math.abs(sjCells.get('1,16').numberValue - expectedSync) < 1e-9)
   assert.ok(Math.abs(invCells.get('1,7').numberValue - expectedSync) < 1e-9)
   assert.deepEqual(sjCells.get('1,2'), { stringValue: '000123' })
   assert.deepEqual(invCells.get('1,0'), { stringValue: '000045' })
@@ -257,17 +257,17 @@ test('calendar parsing is strict and limited to schema date columns', async () =
   const dates = ['29/02/2024', '29/02/2026', '31/04/2026', '01/13/2026', null]
   const times = ['1/2/2026, 23.59.59', '01/02/2026, 24.00.00',
     '01/02/2026, 00.60.00', '01/02/2026, 00.00.60', 'not a timestamp']
-  rows.forEach((row, i) => { row[0] = dates[i]; row[15] = times[i] })
+  rows.forEach((row, i) => { row[0] = dates[i]; row[16] = times[i] })
   rows[0][1] = ''
   rows[1][1] = "'=DATE(2026,2,1)"
   await f.refresh('Surat Jalan', rows)
   const cells = f.snapshot().cells
   assert.deepEqual(cells.get('1,0'), { numberValue: 45351 })
   assert.equal(cells.has('1,1'), false)
-  assert.ok(Math.abs(cells.get('1,15').numberValue - (46054 + 86399 / 86400)) < 1e-9)
+  assert.ok(Math.abs(cells.get('1,16').numberValue - (46054 + 86399 / 86400)) < 1e-9)
   assert.deepEqual(cells.get('2,1'), { stringValue: '=DATE(2026,2,1)' })
   for (const row of [2, 3, 4]) assert.deepEqual(cells.get(`${row},0`), { stringValue: dates[row - 1] })
-  for (const row of [2, 3, 4, 5]) assert.ok('stringValue' in cells.get(`${row},15`))
+  for (const row of [2, 3, 4, 5]) assert.ok('stringValue' in cells.get(`${row},16`))
   for (const row of [1, 2, 3, 4, 5]) assert.deepEqual(cells.get(`${row},2`), { stringValue: '01/02/2026' })
   assert.equal(cells.has('5,0'), false)
 })
@@ -354,7 +354,7 @@ test('mixed custom formats survive per cell; only incompatible date formats chan
   const other = { type: 'NUMBER', pattern: '000000' }
   const f = fixture({ rowCount: 4, oldRows: 3, generalFormats: true, customFormats: [
     ['0,0', other], ['1,0', customDate], ['2,0', customTime],
-    ['1,1', other], ['1,15', customDate], ['2,15', customTime],
+    ['1,1', other], ['1,16', customDate], ['2,16', customTime],
     ['1,2', other], ['3,0', customDate]
   ] })
   const rows = exportRows(4, f.width)
@@ -362,16 +362,16 @@ test('mixed custom formats survive per cell; only incompatible date formats chan
   const formats = f.snapshot().numberFormats
   for (const [key, format] of [
     ['0,0', other], ['1,0', customDate], ['2,0', customTime],
-    ['2,15', customTime], ['1,2', other], ['3,0', customDate]
+    ['2,16', customTime], ['1,2', other], ['3,0', customDate]
   ]) assert.deepEqual(formats.get(key), format)
   assert.deepEqual(formats.get('1,1'), { type: 'DATE', pattern: 'dd/mm/yyyy' })
-  assert.deepEqual(formats.get('1,15'), { type: 'DATE_TIME', pattern: 'dd/mm/yyyy hh:mm:ss' })
+  assert.deepEqual(formats.get('1,16'), { type: 'DATE_TIME', pattern: 'dd/mm/yyyy hh:mm:ss' })
   assert.deepEqual(formats.get('4,0'), { type: 'DATE', pattern: 'dd/mm/yyyy' })
-  assert.deepEqual(formats.get('4,15'), { type: 'DATE_TIME', pattern: 'dd/mm/yyyy hh:mm:ss' })
+  assert.deepEqual(formats.get('4,16'), { type: 'DATE_TIME', pattern: 'dd/mm/yyyy hh:mm:ss' })
   assert.equal(formats.has('5,0'), false, 'no formatting after new export tail')
   assert.deepEqual(f.snapshot().formats, { header: 'bold', data: 'currency', tail: 'borders' })
   assert.equal(f.formatReads.length, 1)
-  assert.deepEqual(f.formatReads[0].ranges, ["'Surat Jalan'!A2:A4", "'Surat Jalan'!B2:B4", "'Surat Jalan'!P2:P4"])
+  assert.deepEqual(f.formatReads[0].ranges, ["'Surat Jalan'!A2:A4", "'Surat Jalan'!B2:B4", "'Surat Jalan'!Q2:Q4"])
 })
 
 test('existing effective date formats are preserved even without explicit cell overrides', async () => {
@@ -380,14 +380,14 @@ test('existing effective date formats are preserved even without explicit cell o
   f.api.spreadsheets.get = async request => request.ranges ? { data: { sheets: [{ data: [
     { startRow: 1, startColumn: 0, rowData: [{ values: [{ effectiveFormat: { numberFormat: { type: 'DATE', pattern: 'custom' } } }] }] },
     { startRow: 1, startColumn: 1, rowData: [{ values: [{ effectiveFormat: { numberFormat: { type: 'DATE_TIME', pattern: 'custom' } } }] }] },
-    { startRow: 1, startColumn: 15, rowData: [{ values: [{ effectiveFormat: { numberFormat: { type: 'DATE_TIME', pattern: 'custom' } } }] }] }
+    { startRow: 1, startColumn: 16, rowData: [{ values: [{ effectiveFormat: { numberFormat: { type: 'DATE_TIME', pattern: 'custom' } } }] }] }
   ] }] } } : metadataGet(request)
   await f.refresh('Surat Jalan', exportRows(1, f.width))
   assert.ok(f.batches[0].requestBody.requests.every(r => r.repeatCell?.fields !== 'userEnteredFormat.numberFormat'))
 })
 
-test('format changes on empty General cells cover SJ P and Invoice/Transaksi H; tail stays unchanged', async () => {
-  for (const [name, column] of [['Surat Jalan', 15], ['Invoice', 7], ['Transaksi', 7]]) {
+test('format changes on empty General cells cover SJ Q and Invoice/Transaksi H; tail stays unchanged', async () => {
+  for (const [name, column] of [['Surat Jalan', 16], ['Invoice', 7], ['Transaksi', 7]]) {
     const f = fixture({ name, generalFormats: true, customFormats: [['3,0', { type: 'NUMBER', pattern: '#,##0' }]] })
     const rows = exportRows(2, f.width)
     rows[0][column] = '5/7/2026, 00.30.15'

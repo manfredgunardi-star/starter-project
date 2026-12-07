@@ -8,7 +8,7 @@
  *   1. Full refresh atomik untuk semua tab bisnis, mulai baris 2.
  *   2. Ambil hanya data aktif (isActive !== false && !deletedAt).
  *   3. Invoice membaca koleksi utama `invoice` + legacy `invoices`, lalu
- *      di-merge per noInvoice (versi terbaru menang) — meniru App.jsx.
+ *      di-merge per id dokumen (versi terbaru menang) — meniru aplikasi.
  *   4. Tab "_sync_log" tidak pernah di-clear, hanya append satu baris per run.
  *   5. Semua string di-escape terhadap formula injection (lihat row-builders).
  *
@@ -21,6 +21,7 @@
 const { Firestore } = require('@google-cloud/firestore')
 const { google } = require('googleapis')
 const { createRefreshSheet } = require('./lib/refresh-sheet')
+const { ensureNomorSIColumn } = require('./lib/nomor-si-column')
 
 const {
   SHEETS,
@@ -29,6 +30,7 @@ const {
   normalizeSJ,
   normalizeInvoice,
   mergeInvoices,
+  buildNomorSIMap,
   buildSuratJalanRows,
   buildInvoiceRows,
   buildBiayaRows,
@@ -88,7 +90,7 @@ async function getMergedInvoices() {
     getCollectionRows('invoice', { normalize: normalizeInvoice, filterFn: keepAll }),
     getCollectionRows('invoices', { normalize: normalizeInvoice, filterFn: keepAll })
   ])
-  // mergeInvoices sudah memfilter data aktif setelah digabung (meniru App.jsx)
+  // mergeInvoices sudah memfilter data aktif setelah digabung (meniru aplikasi)
   return mergeInvoices(primary, legacy)
 }
 
@@ -155,6 +157,8 @@ async function ensureHeaders() {
         requestBody: { values: [sheet.headers] }
       })
       console.log(`  📋 Header ditambahkan ke sheet: ${sheet.name}`)
+    } else if (sheet.name === 'Surat Jalan') {
+      await ensureNomorSIColumn({ sheets, spreadsheetId: SPREADSHEET_ID, header: values[0], dryRun: DRY_RUN })
     }
   }
 }
@@ -217,7 +221,9 @@ async function main() {
     getCollectionRows('tarif_rute')
   ])
 
-  console.log(`  ✓ Surat Jalan : ${suratJalan.length}`)
+  const nomorSIMap = buildNomorSIMap(invoices)
+
+  console.log(`  ✓ Surat Jalan : ${suratJalan.length} (${suratJalan.filter(sj => nomorSIMap.has(sj.id)).length} punya Nomor SI)`)
   console.log(`  ✓ Invoice     : ${invoices.length}`)
   console.log(`  ✓ Biaya       : ${biaya.length}`)
   console.log(`  ✓ Uang Muka   : ${uangMuka.length}`)
@@ -231,7 +237,7 @@ async function main() {
   const sjMap   = new Map(suratJalan.map(s => [s.id, s]))
   const ruteMap = new Map(rute.map(r => [String(r.id), r]))
 
-  const suratJalanRows = buildSuratJalanRows(suratJalan, runTimestamp)
+  const suratJalanRows = buildSuratJalanRows(suratJalan, nomorSIMap, runTimestamp)
   const invoiceRows    = buildInvoiceRows(invoices, runTimestamp)
   const biayaRows      = buildBiayaRows(biaya, sjMap, runTimestamp)
   const uangMukaRows   = buildUangMukaRows(uangMuka, runTimestamp)
