@@ -10,6 +10,7 @@ const {
   normalizeSJ,
   normalizeInvoice,
   mergeInvoices,
+  buildNomorSIMap,
   buildSuratJalanRows,
   buildInvoiceRows,
   buildBiayaRows,
@@ -69,18 +70,30 @@ test('normalizeSJ: id fallback ke docId', () => {
 
 // ─── mergeInvoices ──────────────────────────────────────────────────────────
 
-test('mergeInvoices: dedupe per noInvoice, versi terbaru menang', () => {
-  const primary = [
-    { id: 'A', noInvoice: 'INV-1', updatedAt: '2026-02-01', totalHarga: 200 }
-  ]
-  const legacy = [
-    { id: 'B', noInvoice: 'INV-1', updatedAt: '2026-01-01', totalHarga: 100 },
-    { id: 'C', noInvoice: 'INV-2', createdAt: '2026-01-15', totalHarga: 300 }
-  ]
-  const merged = mergeInvoices(primary, legacy)
-  assert.equal(merged.length, 2)
-  const inv1 = merged.find(i => i.noInvoice === 'INV-1')
-  assert.equal(inv1.totalHarga, 200)
+test('mergeInvoices: salinan primary/legacy ber-id sama menyatu, versi terbaru menang', () => {
+  const merged = mergeInvoices(
+    [{ id: 'A', noInvoice: 'INV-1', updatedAt: '2026-02-01', totalHarga: 200 }],
+    [
+      { id: 'A', noInvoice: 'INV-1', updatedAt: '2026-01-01', totalHarga: 100 },
+      { id: 'C', noInvoice: 'INV-2', createdAt: '2026-01-15', totalHarga: 300 }
+    ]
+  )
+  assert.deepEqual(merged.map(inv => [inv.id, inv.totalHarga]), [['A', 200], ['C', 300]])
+})
+
+test('mergeInvoices: invoice beda dokumen bernomor sama keduanya dipertahankan', () => {
+  const merged = mergeInvoices([
+    { id: 'I1', noInvoice: 'TMP- SI1157/2026', updatedAt: '2026-10-16T09:19', totalHarga: 9301800 },
+    { id: 'I2', noInvoice: 'TMP- SI1157/2026', updatedAt: '2026-10-16T09:24', totalHarga: 23842000 }
+  ], [])
+  assert.deepEqual(merged.map(inv => inv.totalHarga), [9301800, 23842000])
+})
+
+test('mergeInvoices: invoice terhapus tidak muncul lagi dari salinan legacy', () => {
+  const legacy = [{ id: 'I1', noInvoice: 'SI-1', updatedAt: '2026-01-01' }]
+  const tombstone = [{ id: 'I1', isActive: false, deletedAt: '2026-02-01', updatedAt: '2026-02-01' }]
+  assert.equal(mergeInvoices(tombstone, legacy).length, 0)
+  assert.equal(mergeInvoices([], legacy).length, 1)
 })
 
 test('mergeInvoices: invoice tidak aktif tersaring', () => {
@@ -99,7 +112,7 @@ test('setiap row builder menghasilkan baris selebar header tab-nya', () => {
   const ruteMap = new Map([['R1', { id: 'R1', rute: 'A - B' }]])
 
   const cases = [
-    ['Surat Jalan', buildSuratJalanRows([sj], TS)],
+    ['Surat Jalan', buildSuratJalanRows([sj], new Map(), TS)],
     ['Invoice', buildInvoiceRows([{ noInvoice: 'INV-1', suratJalanIds: ['SJ-1'] }], TS)],
     ['Biaya Tambahan', buildBiayaRows([{ suratJalanId: 'SJ-1', jenisBiaya: 'Tol', nominal: 5000 }], sjMap, TS)],
     ['Uang Muka', buildUangMukaRows([{ tanggal: '2026-01-01', nomorSJ: 'SJ-001', jumlah: 100 }], TS)],
@@ -128,7 +141,7 @@ test('buildSuratJalanRows: sort descending by tanggalSJ, angka tetap number', ()
   const rows = buildSuratJalanRows([
     { tanggalSJ: '2026-01-01', nomorSJ: 'LAMA', qtyBongkar: '7.5', uangJalan: '250000' },
     { tanggalSJ: '2026-03-01', nomorSJ: 'BARU' }
-  ], TS)
+  ], new Map(), TS)
 
   assert.equal(rows[0][2], 'BARU')
   assert.equal(rows[1][2], 'LAMA')
@@ -137,8 +150,29 @@ test('buildSuratJalanRows: sort descending by tanggalSJ, angka tetap number', ()
 })
 
 test('buildSuratJalanRows: field bebas-teks di-escape', () => {
-  const rows = buildSuratJalanRows([{ tanggalSJ: '2026-01-01', nomorSJ: '=HYPERLINK("x")' }], TS)
+  const rows = buildSuratJalanRows([{ tanggalSJ: '2026-01-01', nomorSJ: '=HYPERLINK("x")' }], new Map(), TS)
   assert.equal(rows[0][2], "'=HYPERLINK(\"x\")")
+})
+
+test('Nomor SI: terisi di antara Status Invoice dan Waktu Sync, kosong bila tanpa invoice aktif', () => {
+  const map = buildNomorSIMap([{ id: 'I1', noInvoice: ' TMP-SI1412/2026 ', suratJalanIds: ['SJ-1'] }])
+  const rows = buildSuratJalanRows([
+    { id: 'SJ-1', tanggalSJ: '2026-12-02', statusInvoice: 'terinvoice' },
+    // dilepas dari invoice, tetapi invoiceNo lama masih tertempel di SJ
+    { id: 'SJ-2', tanggalSJ: '2026-12-01', statusInvoice: 'terinvoice', invoiceNo: 'TMP-SI1412/2026' }
+  ], map, TS)
+  assert.deepEqual(headersOf('Surat Jalan').slice(14), ['Status Invoice', 'Nomor SI', 'Waktu Sync (WIB)'])
+  assert.deepEqual(rows[0].slice(14), ['terinvoice', 'TMP-SI1412/2026', TS])
+  assert.deepEqual(rows[1].slice(14), ['terinvoice', '', TS])
+})
+
+test('buildNomorSIMap: nomor unik digabung koma bila SJ ada di beberapa invoice', () => {
+  const map = buildNomorSIMap([
+    { id: 'I1', noInvoice: 'SI-1', suratJalanIds: ['A'] },
+    { id: 'I2', noInvoice: 'SI-1', suratJalanIds: ['B', 'A'] },
+    { id: 'I3', noInvoice: 'SI-2', suratJalanIds: ['B'] }
+  ])
+  assert.deepEqual([...map], [['A', 'SI-1'], ['B', 'SI-1, SI-2']])
 })
 
 // ─── buildInvoiceRows ───────────────────────────────────────────────────────

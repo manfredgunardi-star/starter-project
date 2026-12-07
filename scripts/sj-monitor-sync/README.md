@@ -13,7 +13,8 @@ Semua tab bisnis diperbarui mulai baris 2 melalui satu `spreadsheets.batchUpdate
 ## Perilaku penting
 
 - Hanya data aktif (`isActive !== false && !deletedAt`), tanpa jendela tanggal.
-- Invoice: koleksi `invoice` + legacy `invoices` di-merge per `noInvoice`, versi terbaru menang (meniru aplikasi).
+- Invoice: koleksi `invoice` + legacy `invoices` di-merge per id dokumen, versi terbaru menang (meniru aplikasi). Invoice berbeda dengan `noInvoice` sama tetap tampil semua.
+- Kolom `Nomor SI` di tab Surat Jalan berasal dari `suratJalanIds` invoice aktif (bukan salinan `sj.invoiceNo`, yang ditulis terpisah dan bisa basi). SJ di lebih dari satu invoice menampilkan semua nomor, dipisah koma. Pada tab lama, kolom disisipkan otomatis sekali saat sync pertama.
 - `tanggalSJ` fallback dari field legacy (`tglSJ`/`tgl_sj`/`tanggal`/`date`).
 - Semua string di-escape terhadap formula injection (prefix `'` untuk `=`, `+`, `-`, `@`).
 - Firestore hanya dibaca — aman untuk kuota Spark plan.

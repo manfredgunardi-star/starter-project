@@ -6,7 +6,7 @@
  * angka di spreadsheet konsisten dengan yang tampil di layar:
  *   - tanggalSJ fallback: tglSJ / tgl_sj / tanggal / date        (App.jsx:1675)
  *   - invoice merge: koleksi `invoice` + legacy `invoices`,
- *     dedupe per noInvoice, versi updatedAt/createdAt terbaru menang (App.jsx:1726)
+ *     digabung per id dokumen, versi updatedAt/createdAt terbaru menang (utils/invoiceDedupe.js)
  */
 
 'use strict'
@@ -19,7 +19,7 @@ const WIB_DATE_OPTIONS   = { timeZone: 'Asia/Jakarta', day: '2-digit', month: '2
 const SHEETS = [
   {
     name: 'Surat Jalan',
-    headers: ['Tanggal SJ', 'Tanggal Terkirim', 'Nomor SJ', 'PT', 'Supir', 'Nomor Polisi', 'Rute', 'Material', 'Qty Isi', 'Qty Bongkar', 'Qty Loss', 'Satuan', 'Uang Jalan (Rp)', 'Status', 'Status Invoice', 'Waktu Sync (WIB)']
+    headers: ['Tanggal SJ', 'Tanggal Terkirim', 'Nomor SJ', 'PT', 'Supir', 'Nomor Polisi', 'Rute', 'Material', 'Qty Isi', 'Qty Bongkar', 'Qty Loss', 'Satuan', 'Uang Jalan (Rp)', 'Status', 'Status Invoice', 'Nomor SI', 'Waktu Sync (WIB)']
   },
   {
     name: 'Invoice',
@@ -131,32 +131,45 @@ function normalizeInvoice(row, docId) {
 }
 
 /**
- * Gabungkan invoice koleksi utama + legacy, dedupe per noInvoice.
- * Versi dengan updatedAt/createdAt terbaru menang (meniru App.jsx applyInv).
+ * Gabungkan invoice koleksi utama + legacy (meniru selectVisibleInvoices di
+ * apps/sj-monitor/src/utils/invoiceDedupe.js).
+ *
+ * Identitas invoice = id dokumen, BUKAN noInvoice: dua invoice sah bisa bernomor
+ * sama. Versi terbaru dipilih SEBELUM filter aktif supaya salinan legacy dari
+ * invoice yang sudah dihapus tidak muncul lagi.
  */
 function mergeInvoices(primary, legacy) {
-  const merged = [...primary, ...legacy].filter(isActiveRow)
-  const byInvoiceNumber = new Map()
-
-  for (const inv of merged) {
-    const key = String(inv?.noInvoice || inv?.id || '').trim()
-    if (!key) continue
-    const prev = byInvoiceNumber.get(key)
-    if (!prev) {
-      byInvoiceNumber.set(key, inv)
-      continue
-    }
+  const byId = new Map()
+  for (const inv of [...primary, ...legacy]) {
+    const prev = byId.get(inv.id)
     const prevTs = String(prev?.updatedAt || prev?.createdAt || '')
-    const nextTs = String(inv?.updatedAt || inv?.createdAt || '')
-    if (nextTs >= prevTs) byInvoiceNumber.set(key, inv)
+    const nextTs = String(inv.updatedAt || inv.createdAt || '')
+    if (!prev || nextTs > prevTs) byId.set(inv.id, inv)
   }
+  return [...byId.values()].filter(isActiveRow)
+}
 
-  return Array.from(byInvoiceNumber.values())
+/**
+ * Map id SJ → nomor invoice (SI) yang memuatnya, dari hasil mergeInvoices.
+ *
+ * Sumbernya suratJalanIds di invoice, bukan salinan sj.invoiceNo: salinan itu ditulis
+ * terpisah per SJ (App.jsx persistInvoiceWithFallback), jadi bisa gagal atau basi.
+ */
+function buildNomorSIMap(invoices) {
+  const numbersBySJ = new Map()
+  for (const inv of invoices) {
+    const noInvoice = String(inv.noInvoice || '').trim()
+    if (!noInvoice) continue
+    for (const sjId of inv.suratJalanIds || []) {
+      numbersBySJ.set(sjId, (numbersBySJ.get(sjId) || new Set()).add(noInvoice))
+    }
+  }
+  return new Map([...numbersBySJ].map(([sjId, numbers]) => [sjId, [...numbers].join(', ')]))
 }
 
 // ─── Row builders ───────────────────────────────────────────────────────────
 
-function buildSuratJalanRows(suratJalan, syncTimestamp) {
+function buildSuratJalanRows(suratJalan, nomorSIMap, syncTimestamp) {
   return [...suratJalan]
     .sort((a, b) => toSortTime(b.tanggalSJ) - toSortTime(a.tanggalSJ))
     .map(sj => escapeRow([
@@ -175,6 +188,7 @@ function buildSuratJalanRows(suratJalan, syncTimestamp) {
       Number(sj.uangJalan) || 0,
       sj.status || '',
       sj.statusInvoice || '',
+      nomorSIMap.get(sj.id) || '',
       syncTimestamp
     ]))
 }
@@ -291,6 +305,7 @@ module.exports = {
   normalizeSJ,
   normalizeInvoice,
   mergeInvoices,
+  buildNomorSIMap,
   buildSuratJalanRows,
   buildInvoiceRows,
   buildBiayaRows,

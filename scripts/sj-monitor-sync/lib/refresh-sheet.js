@@ -6,7 +6,7 @@ const MAX_WORKBOOK_CELLS = 10_000_000
 // Only these schema columns are dates. Never infer dates/numbers in identifiers
 // or free text. Row builders already render calendar/time components in WIB.
 const DATE_COLUMNS = {
-  'Surat Jalan': { 0: 'date', 1: 'date', 15: 'datetime' },
+  'Surat Jalan': { 0: 'date', 1: 'date', 16: 'datetime' },
   Invoice: { 1: 'date', 7: 'datetime' },
   'Biaya Tambahan': { 1: 'date', 6: 'datetime' },
   'Uang Muka': { 0: 'date', 5: 'datetime' },
