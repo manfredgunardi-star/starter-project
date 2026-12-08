@@ -8,7 +8,10 @@ import { upsertItemToFirestore, softDeleteItemInFirestore } from '../firestoreSe
 export const useUsers = ({ currentUser, setAlertMessage }) => {
   const [usersList, setUsersList] = useState([]);
 
+  // Pasang listener hanya setelah login (alasan sama dengan useMasterData).
   useEffect(() => {
+    if (!currentUser?.id) return;
+
     const unsub = onSnapshot(
       collection(db, 'users'),
       (snap) => {
@@ -23,7 +26,7 @@ export const useUsers = ({ currentUser, setAlertMessage }) => {
       }
     );
     return () => unsub();
-  }, []);
+  }, [currentUser?.id]);
 
   const addUser = async (data) => {
     const username = (data?.username || '').trim();

@@ -3,7 +3,7 @@ import { useState, useEffect } from 'react';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '../config/firebase-config.js';
 
-export const useMasterData = () => {
+export const useMasterData = ({ currentUser }) => {
   const [truckList, setTruckList] = useState([]);
   const [supirList, setSupirList] = useState([]);
   const [ruteList, setRuteList] = useState([]);
@@ -18,7 +18,11 @@ export const useMasterData = () => {
   const [ruteListAll, setRuteListAll] = useState([]);
   const [materialListAll, setMaterialListAll] = useState([]);
 
+  // Pasang listener hanya setelah login: rules menolak yang belum login, dan listener
+  // Firestore yang sudah ditolak tidak menyambung ulang sendiri.
   useEffect(() => {
+    if (!currentUser?.id) return;
+
     const normalizeItem = (d) => {
       const row = d.data() || {};
       const id = row.id || d.id;
@@ -59,7 +63,7 @@ export const useMasterData = () => {
       try { unsubMaterial(); } catch { /* ignore unsubscribe error */ }
       try { unsubTarif(); } catch { /* ignore unsubscribe error */ }
     };
-  }, []);
+  }, [currentUser?.id]);
 
   return {
     truckList, setTruckList,
