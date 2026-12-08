@@ -100,7 +100,7 @@ const SuratJalanMonitor = () => {
   const [historyLog, setHistoryLog] = useState([]);
   const [invoiceList, setInvoiceList] = useState([]);
   const [uangMukaList, setUangMukaList] = useState([]);
-  const { truckList, setTruckList, supirList, setSupirList, ruteList, setRuteList, materialList, setMaterialList, tarifRuteList, truckListAll, supirListAll, ruteListAll, materialListAll } = useMasterData();
+  const { truckList, setTruckList, supirList, setSupirList, ruteList, setRuteList, materialList, setMaterialList, tarifRuteList, truckListAll, supirListAll, ruteListAll, materialListAll } = useMasterData({ currentUser });
   const { usersList, setUsersList, addUser, updateUser, deleteUser: deleteUserFn, toggleUserActive } = useUsers({ currentUser, setAlertMessage });
   const deleteUser = (id) => deleteUserFn(id, setConfirmDialog);
   const [showModal, setShowModal] = useState(false);

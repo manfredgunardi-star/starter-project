@@ -31,8 +31,11 @@ export const useSettings = ({ currentUser, setAlertMessage, onForcedLogout }) =>
     return () => { try { unsub(); } catch { /* ignore unsubscribe error */ } };
   }, []);
 
-  // Force logout config subscription
+  // Force logout config subscription — hanya setelah login (beda dengan settings/app, rules
+  // mewajibkan login di sini, dan listener yang sudah ditolak tidak menyambung ulang sendiri).
   useEffect(() => {
+    if (!currentUser?.id) return;
+
     const unsub = onSnapshot(
       doc(db, 'settings', 'forceLogout'),
       (snap) => {
@@ -53,7 +56,7 @@ export const useSettings = ({ currentUser, setAlertMessage, onForcedLogout }) =>
       (err) => { console.warn('Failed to fetch settings/forceLogout:', err); }
     );
     return () => { try { unsub(); } catch { /* ignore unsubscribe error */ } };
-  }, []);
+  }, [currentUser?.id]);
 
   // Force logout timer
   useEffect(() => {
