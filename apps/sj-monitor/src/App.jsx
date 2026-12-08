@@ -6,6 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { formatCurrency } from './utils/currency.js';
 import { isSJBelumInvoice, mergeById } from './utils/sjHelpers.js';
 import { selectVisibleInvoices } from './utils/invoiceDedupe.js';
+import { buildReleasePatches, createInFlightGuard, findInvoicedSJ } from './utils/invoiceSJLinks.js';
 import { computeInvoiceTotals } from './utils/invoiceTotals.js';
 import { calculateSJPenalty } from './utils/payslipHelpers.js';
 import { downloadSJRecapToExcel } from './utils/excel.js';
@@ -577,7 +578,16 @@ const persistInvoiceWithFallback = async ({ invoiceDoc, sjIdsToPersist }) => {
     return true;
   };
 
+  // Mengembalikan false bila ditolak, supaya modal tetap terbuka untuk dikoreksi.
   const addInvoice = async (data) => {
+    const alreadyInvoiced = findInvoicedSJ(invoiceList, data.selectedSJIds);
+    if (alreadyInvoiced.length > 0) {
+      const lines = alreadyInvoiced.map(({ sjId, noInvoice }) =>
+        `• SJ ${suratJalanList.find((sj) => sj.id === sjId)?.nomorSJ || sjId} → ${noInvoice}`);
+      setAlertMessage(`⚠️ Invoice tidak dibuat. Surat Jalan ini sudah ada di invoice lain:\n\n${lines.join('\n')}`);
+      return false;
+    }
+
     const who = currentUser?.name || currentUser?.username || 'User';
     const { totalQty, totalHarga, totalUM, totalHargaAfterUM } = computeInvoiceTotals(
       suratJalanList.filter(sj => data.selectedSJIds.includes(sj.id)),
@@ -725,12 +735,11 @@ try {
   const deleteInvoice = async (id) => {
     setConfirmDialog({
       show: true,
-      message: 'Yakin ingin menghapus invoice ini? Surat Jalan terkait akan dilepas dari invoice.',
+      message: 'Yakin ingin menghapus invoice ini? Surat Jalan terkait akan dilepas, kecuali yang masih ada di invoice lain.',
       onConfirm: async () => {
         try {
           await ensureAuthed();
-          const invoice = invoiceList.find((inv) => inv.id === id);
-          const sjIds = invoice?.suratJalanIds || [];
+          const patches = buildReleasePatches(invoiceList, id);
           const nowIso = new Date().toISOString();
           const who = currentUser?.name || currentUser?.username || 'system';
 
@@ -753,23 +762,19 @@ try {
           }
           if (!softDeleteOk) throw lastErr || new Error('Gagal membatalkan invoice');
 
-          const resolved = await Promise.all(sjIds.map(async (sjId) => ({ sjId, ref: await resolveSuratJalanDocRef(db, sjId) })));
-          for (const { ref } of resolved) {
+          const resolved = await Promise.all([...patches.keys()].map(async (sjId) => ({ sjId, ref: await resolveSuratJalanDocRef(db, sjId) })));
+          for (const { sjId, ref } of resolved) {
             if (!ref) continue;
             await setDoc(ref, sanitizeForFirestore({
-              statusInvoice: 'belum',
-              invoiceId: null,
-              invoiceNo: null,
+              ...patches.get(sjId),
               updatedAt: nowIso,
               updatedBy: who,
             }), { merge: true });
           }
 
-          setSuratJalanList((prev) => prev.map((sj) => sjIds.includes(sj.id) ? {
+          setSuratJalanList((prev) => prev.map((sj) => patches.has(sj.id) ? {
             ...sj,
-            statusInvoice: 'belum',
-            invoiceId: null,
-            invoiceNo: null,
+            ...patches.get(sj.id),
             updatedAt: nowIso,
             updatedBy: who,
           } : sj));
@@ -2383,8 +2388,8 @@ try { unsubTransaksi(); } catch { /* ignore unsubscribe error */ }
                 await updateMaterial(selectedItem.id, data);
                 setShowModal(false);
               } else if (modalType === 'addInvoice') {
-                await addInvoice(data);
-                setShowModal(false);
+                const created = await addInvoice(data);
+                if (created !== false) setShowModal(false);
               } else if (modalType === 'editInvoice') {
                 await editInvoice(selectedItem.id, data);
                 setShowModal(false);
@@ -3098,7 +3103,19 @@ const UsersManagement = ({ usersList, currentUser, onAddUser, onEditUser, onDele
 
 
 
-const Modal = ({ type, selectedItem, currentUser, setAlertMessage, truckList = [], supirList = [], ruteList = [], materialList = [], suratJalanList = [], uangMukaList = [], onClose, onSubmit }) => {
+const Modal = ({ type, selectedItem, currentUser, setAlertMessage, truckList = [], supirList = [], ruteList = [], materialList = [], suratJalanList = [], uangMukaList = [], onClose, onSubmit: onSave }) => {
+  // Simpan bisa lama (satu write per SJ, atau menunggu koneksi). Tanpa guard ini,
+  // setiap klik ulang membuat dokumen baru: satu invoice pernah tersimpan 14 kali.
+  const [runOnce] = useState(createInFlightGuard);
+  const [isSaving, setIsSaving] = useState(false);
+  const onSubmit = (payload) => runOnce(async () => {
+    setIsSaving(true);
+    try {
+      await onSave(payload);
+    } finally {
+      setIsSaving(false);
+    }
+  });
   const [searchInvoiceSJ, setSearchInvoiceSJ] = useState('');
   const initializedRef = React.useRef(false);
   const [formData, setFormData] = useState({
@@ -4217,9 +4234,10 @@ const Modal = ({ type, selectedItem, currentUser, setAlertMessage, truckList = [
             <button
               type="button"
               onClick={handleSubmit}
-              className="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-2 rounded-lg transition font-medium"
+              disabled={isSaving}
+              className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 disabled:cursor-not-allowed text-white py-2 rounded-lg transition font-medium"
             >
-              Simpan
+              {isSaving ? 'Menyimpan...' : 'Simpan'}
             </button>
           </div>
         </div>
