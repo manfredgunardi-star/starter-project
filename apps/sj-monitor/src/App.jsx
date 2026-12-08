@@ -2090,6 +2090,7 @@ try { unsubTransaksi(); } catch { /* ignore unsubscribe error */ }
                 setShowModal(true);
               }}
               onDeleteInvoice={deleteInvoice}
+              onNotify={setAlertMessage}
               formatCurrency={formatCurrency}
             />
           </Suspense>

@@ -10,6 +10,7 @@ import { useSearchFilter } from '../hooks/useSearchFilter.js';
 import { useSortableData } from '../hooks/useSortableData.js';
 import SearchInput from '../components/SearchInput.jsx';
 import SortableHeader from '../components/SortableHeader.jsx';
+import SJStatusRepair from '../components/SJStatusRepair.jsx';
 
 const STATUS_BADGE_STYLES = {
   'dalam perjalanan': 'bg-orange-50 text-orange-600',
@@ -32,6 +33,7 @@ export default function InvoiceManagement({
   uangMukaList,
   onAddInvoice,
   onDeleteInvoice,
+  onNotify,
   formatCurrency
 }) {
   const [activeFilter, setActiveFilter] = useState('belum-terinvoice');
@@ -201,6 +203,15 @@ export default function InvoiceManagement({
           { label: 'Sudah Invoice', value: sjTerinvoice.length, color: '#34c759' },
         ]}
       />
+
+      {currentUser?.role === 'superadmin' && (
+        <SJStatusRepair
+          invoiceList={invoiceList}
+          suratJalanList={suratJalanList}
+          currentUser={currentUser}
+          onNotify={onNotify}
+        />
+      )}
 
       {currentUser?.role === 'superadmin' && (
         <motion.div
