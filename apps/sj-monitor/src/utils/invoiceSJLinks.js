@@ -31,6 +31,25 @@ export const buildReleasePatches = (invoices, deletedInvoiceId) => {
   }));
 };
 
+/**
+ * SJ terkirim yang ada di invoice aktif tetapi belum ditandai 'terinvoice',
+ * jadi tampil seolah belum ditagih.
+ * @returns {Array<{sj: Object, invoice: Object}>}
+ */
+export const findMislabeledSJ = (invoices, suratJalanList) => {
+  const invoiceBySJ = new Map();
+  for (const invoice of invoices) {
+    for (const sjId of invoice?.suratJalanIds || []) {
+      if (!invoiceBySJ.has(sjId)) invoiceBySJ.set(sjId, invoice);
+    }
+  }
+  return suratJalanList
+    .filter((sj) => String(sj?.status || '').toLowerCase() === 'terkirim'
+      && String(sj?.statusInvoice || '').toLowerCase() !== 'terinvoice'
+      && invoiceBySJ.has(sj.id))
+    .map((sj) => ({ sj, invoice: invoiceBySJ.get(sj.id) }));
+};
+
 /** Jalankan satu aksi pada satu waktu; panggilan selama aksi berjalan diabaikan. */
 export const createInFlightGuard = () => {
   let busy = false;
